@@ -129,8 +129,9 @@ async function main() {
 
   const buYil = Number(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul', year: 'numeric' }).format(new Date()));
   const yillar = [buYil, buYil + 1];
-  const eskiSurum = (await jsonOku('surum.json')) || { surum: 0, yillar: [], ozetler: {} };
-  const ozetler = { ...(eskiSurum.ozetler || {}) };
+  const eskiSurum = (await jsonOku('surum.json')) || { surum: 0, yillar: [] };
+  // Değişiklik kontrol listesi ayrı dosyada (uygulamanın her gün okuduğu surum.json küçük kalsın)
+  const ozetler = { ...((await jsonOku('ozetler.json')) || eskiSurum.ozetler || {}) };
   let degisti = false;
   const hazirYillar = [];
 
@@ -191,8 +192,15 @@ async function main() {
   const yeniYillar = [...new Set([...(eskiSurum.yillar || []), ...hazirYillar])].filter((y) => y >= buYil - 1).sort();
   if (degisti || String(yeniYillar) !== String(eskiSurum.yillar)) {
     const surum = Number(new Date().toISOString().slice(0, 10).replace(/-/g, ''));
-    await jsonYaz('surum.json', { surum, yillar: yeniYillar, olusturma: new Date().toISOString(), kaynak: 'T.C. Diyanet İşleri Başkanlığı (Awqat Salah API)', ozetler });
+    await jsonYaz('surum.json', { surum, yillar: yeniYillar, olusturma: new Date().toISOString(), kaynak: 'T.C. Diyanet İşleri Başkanlığı (Awqat Salah API)' });
+    await jsonYaz('ozetler.json', ozetler);
     console.log(`Yeni sürüm: ${surum}, yıllar: ${yeniYillar.join(', ')}`);
+  } else if (eskiSurum.ozetler) {
+    // Eski biçim: sürüm numarası değişmeden kontrol listesi ayrı dosyaya taşınır
+    const { ozetler: _, ...sade } = eskiSurum;
+    await jsonYaz('surum.json', sade);
+    await jsonYaz('ozetler.json', ozetler);
+    console.log('surum.json küçültüldü (sürüm aynı).');
   } else {
     console.log('Değişiklik yok.');
   }

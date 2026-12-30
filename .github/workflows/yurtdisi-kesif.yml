@@ -1,0 +1,35 @@
+# Yurt dışı vakitleri için keşif: yalnızca okur, depoya hiçbir şey kaydetmez.
+# Yalnızca elle çalışır: GitHub → Actions → "Yurt dışı keşif" → Run workflow
+name: Yurt dışı keşif
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Aylık paket göreviyle aynı grup: ikisi aynı anda Diyanet'e bağlanmasın
+concurrency:
+  group: vakit-paketi
+  cancel-in-progress: false
+
+jobs:
+  kesif:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Keşif
+        env:
+          AWQAT_EMAIL: ${{ secrets.AWQAT_EMAIL }}
+          AWQAT_SIFRE: ${{ secrets.AWQAT_SIFRE }}
+        run: node kesif.mjs
+      - name: Raporu sakla
+        uses: actions/upload-artifact@v4
+        with:
+          name: kesif-rapor
+          path: kesif-rapor/
+          retention-days: 30

@@ -39,3 +39,16 @@ jobs:
             git commit -m "Vakit paketi güncellendi ($(date -u +%Y-%m-%d))"
             git push
           fi
+      # GitHub, 60 gün hiç kayıt olmayan herkese açık depolarda zamanlanmış görevi kapatır.
+      # Vakitler değişmese de, paket üretimi hata verse de her ay küçük bir kayıt yapılır.
+      - name: Depoyu canlı tut (son kontrol tarihi)
+        if: always()
+        env:
+          SONUC: ${{ job.status }}
+        run: |
+          git config user.name "vakit-paketi"
+          git config user.email "vakit-paketi@users.noreply.github.com"
+          echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $SONUC" > son-kontrol.txt
+          git add son-kontrol.txt
+          git commit -m "Son kontrol: $(date -u +%Y-%m-%d) ($SONUC)" -- son-kontrol.txt
+          git push

@@ -1,8 +1,9 @@
-// Yurt dışı şehirlerin koordinatını ve saat dilimini bulur (ağ kullanmaz).
+// Yurt dışı şehirlerin koordinatını ve saat dilimini vakitlerden bulur (ağ kullanmaz).
 //
-// Diyanet API koordinat vermez; şehir ayrıntısında kıble açısı ve Kâbe'ye uzaklık vardır. Bu ikisinden
-// koordinat çıkar (iki çözüm olabilir). Doğru çözüm ve saat dilimi, şehrin kendi vakitleriyle seçilir:
-// güneşin doğuşu ile batışının ortası boylamı, gündüzün uzunluğu enlemi ele verir.
+// Diyanet API koordinat vermez; kıble açısını da tam dereceye yuvarlar (oradan çıkan yer 100 km sapabiliyor).
+// Vakitlerin kendisi daha kesindir: güneşin doğuşu ile batışının ortası boylamı, yaz/kış gündüz farkı enlemi
+// verir (bir yılın ortalamasıyla 1–3 km). Birden çok saat dilimi olan ülkelerde doğru dilim, günler arası
+// tutarlılık (yaz saati), Diyanet'in bildirdiği UTC farkı ve Kâbe'ye uzaklıkla seçilir.
 const R = Math.PI / 180;
 const KABE = { enlem: 21.4225, boylam: 39.8262 };
 const YER_YARICAPI_KM = 6371;
@@ -30,25 +31,11 @@ export function gunes(ms) {
   return { dek, denklem };
 }
 
-/** Kıble açısı (kuzeyden saat yönünde, derece) ve Kâbe'ye uzaklıktan (km) olası koordinatlar: 0, 1 ya da 2 çözüm */
-export function kibledenYer(aci, km) {
-  if (!Number.isFinite(aci) || !Number.isFinite(km) || km <= 0 || km > 20100) return [];
-  const d = km / YER_YARICAPI_KM;
-  const t = aci * R;
-  const sinK = Math.sin(KABE.enlem * R);
-  const A = Math.cos(d);
-  const B = Math.sin(d) * Math.cos(t);
-  const u = sinK / Math.hypot(A, B);
-  if (Math.abs(u) > 1) return [];
-  const kayma = Math.atan2(B, A);
-  const sonuc = [];
-  for (const aday of [Math.asin(u) - kayma, Math.PI - Math.asin(u) - kayma]) {
-    const f = Math.atan2(Math.sin(aday), Math.cos(aday));
-    if (Math.abs(f) > Math.PI / 2) continue;
-    const dl = Math.atan2(Math.sin(t) * Math.sin(d) * Math.cos(f), Math.cos(d) - Math.sin(f) * sinK);
-    sonuc.push({ enlem: f / R, boylam: sar(KABE.boylam - dl / R) });
-  }
-  return sonuc;
+/** Kâbe'ye kuş uçuşu uzaklık (km) */
+export function kabeyeUzaklik(enlem, boylam) {
+  const c = Math.sin(enlem * R) * Math.sin(KABE.enlem * R) +
+    Math.cos(enlem * R) * Math.cos(KABE.enlem * R) * Math.cos((boylam - KABE.boylam) * R);
+  return YER_YARICAPI_KM * Math.acos(Math.max(-1, Math.min(1, c)));
 }
 
 const bicimler = new Map();
@@ -119,30 +106,32 @@ export function vakittenEnlem(olcum) {
   return (alt + ust) / 2;
 }
 
-export const SINIR = { dagilim: 1.5, boylam: 2, enlem: 2 };
+/** Günler arası dağınıklık bundan büyükse vakitler bu saat dilimine (yaz saati kuralına) uymuyor demektir */
+export const DAGILIM_SINIRI = 1;
 
 /**
- * @param {{yil:number, metin:string, aci?:number, km?:number, dilimler:string[]}} p
- * @returns {{enlem, boylam, saatDilimi, farkBoylam, farkEnlem, dagilim} | {hata:string}}
+ * @param {object} p
+ * @param {string[]} p.dilimler   ülkede olabilecek saat dilimleri
+ * @param {number} [p.gmtOcak]    Diyanet'in 1 Ocak için bildirdiği UTC farkı (saat)
+ * @param {number} [p.gmtTemmuz]  aynısı 1 Temmuz için
+ * @param {number} [p.km]         Diyanet'in bildirdiği Kâbe uzaklığı (yalnızca çok dilimli ülkelerde istenir)
+ * @returns {{enlem, boylam, saatDilimi, dagilim, kmFark} | {hata:string}}
  */
-export function yeriBul({ yil, metin, aci, km, dilimler }) {
+export function yeriBul({ yil, metin, dilimler, gmtOcak, gmtTemmuz, km }) {
   const olcum = olcumler(yil, metin);
-  const vEnlem = vakittenEnlem(olcum);
-  const adaylar = kibledenYer(aci, km);
-  if (!adaylar.length) return { hata: `kıble bilgisi kullanılamıyor (açı ${aci}, uzaklık ${km})` };
+  const enlem = vakittenEnlem(olcum);
+  if (!Number.isFinite(enlem) || Math.abs(enlem) > 74) return { hata: 'vakitlerden enlem bulunamadı' };
+  const uyar = (gmt, ay, dilim) => !Number.isFinite(gmt) || utcFarki(Date.UTC(yil, ay, 1, 12), dilim) === gmt * 60;
   let en = null;
   for (const dilim of dilimler) {
-    const { boylam: vBoylam, dagilim } = vakittenBoylam(olcum, dilim);
-    for (const a of adaylar) {
-      const farkBoylam = Math.abs(sar(a.boylam - vBoylam));
-      const farkEnlem = Number.isFinite(vEnlem) ? Math.abs(a.enlem - vEnlem) : 0;
-      const puan = dagilim * 3 + farkBoylam + farkEnlem;
-      if (!en || puan < en.puan - 1e-9) en = { ...a, saatDilimi: dilim, farkBoylam, farkEnlem, dagilim, puan };
-    }
+    const { boylam, dagilim } = vakittenBoylam(olcum, dilim);
+    const kmFark = Number.isFinite(km) ? Math.abs(kabeyeUzaklik(enlem, boylam) - km) : 0;
+    const puan = dagilim * 10 + (uyar(gmtOcak, 0, dilim) ? 0 : 1) + (uyar(gmtTemmuz, 6, dilim) ? 0 : 1) + kmFark / 300;
+    if (!en || puan < en.puan - 1e-9) en = { boylam, saatDilimi: dilim, dagilim, kmFark, puan };
   }
+  // Yanlış vakit göstermektense şehir hiç yayınlanmaz
+  if (!(en.dagilim <= DAGILIM_SINIRI)) return { hata: `vakitler saat dilimine uymuyor (${en.saatDilimi}, dağılım ${en.dagilim.toFixed(2)}°)` };
+  if (dilimler.length > 1 && en.puan - en.dagilim * 10 > 2.2) return { hata: `saat dilimi belirsiz (${en.saatDilimi}, uzaklık farkı ${Math.round(en.kmFark)} km)` };
   const yuvarla = (x) => Math.round(x * 1000) / 1000;
-  const ozet = `boylam farkı ${en.farkBoylam.toFixed(2)}°, enlem farkı ${en.farkEnlem.toFixed(2)}°, dağılım ${en.dagilim.toFixed(2)}° (${en.saatDilimi})`;
-  // Vakitler ile koordinat ya da yaz saati uyuşmuyorsa şehir yayınlanmaz: yanlış vakit göstermektense hiç göstermeyiz
-  if (en.dagilim > SINIR.dagilim || en.farkBoylam > SINIR.boylam || en.farkEnlem > SINIR.enlem) return { hata: `tutarsız: ${ozet}` };
-  return { enlem: yuvarla(en.enlem), boylam: yuvarla(en.boylam), saatDilimi: en.saatDilimi, farkBoylam: en.farkBoylam, farkEnlem: en.farkEnlem, dagilim: en.dagilim };
+  return { enlem: yuvarla(enlem), boylam: yuvarla(en.boylam), saatDilimi: en.saatDilimi, dagilim: yuvarla(en.dagilim), kmFark: Math.round(en.kmFark) };
 }

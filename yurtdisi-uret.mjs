@@ -7,7 +7,7 @@
 // yurtdisi-durum.json: kalınan yer. Süre biterse ya da kota dolarsa görev durur, sonraki çalışmada devam eder.
 //
 // Yeni ülke eklemek için ULKELER'e satır eklemek yeter; uygulama güncellemesi gerekmez.
-// Her şehir için yılda 1–2 vakit isteği ve bir kez ayrıntı isteği yapılır.
+// Her şehir için yılda 1–2 vakit isteği yapılır (çok saat dilimli ülkelerde bir kez de şehir ayrıntısı).
 // Deneme: DENEME=1 → birkaç şehir okunur, hiçbir dosya yazılmaz, sonuç iş özetine basılır.
 import { readFile, writeFile, mkdir, appendFile } from 'node:fs/promises';
 import { yeriBul } from './yer-hesabi.mjs';
@@ -46,8 +46,9 @@ export const ULKELER = [
   ['AZ', ['azerbaycan', 'azerbaijan'], { tr: 'Azerbaycan', en: 'Azerbaijan', de: 'Aserbaidschan' }, ['Asia/Baku']],
 ];
 const DENEME_SEHIRLERI = {
-  DE: ['berlin', 'aachen'], GB: ['londra'], US: ['newyork', 'phoenix', 'losangeles', 'honolulu', 'chicago'], CA: ['toronto', 'vancouver'],
-  AU: ['sydney', 'sidney', 'brisbane', 'perth'], SE: ['stockholm', 'kiruna'], NO: ['oslo', 'tromso'], CY: ['lefkosa', 'girne'], AZ: ['baku', 'bakü'], GR: ['atina'],
+  DE: ['berlin'], US: ['newyork', 'phoenix', 'losangeles', 'honolulu', 'chicago', 'denver', 'anchorage', 'indianapolis'],
+  CA: ['toronto', 'vancouver', 'calgary', 'edmonton', 'winnipeg', 'regina', 'halifax', 'stjohns', 'banff'],
+  AU: ['sydney', 'brisbane', 'perth', 'adelaide', 'darwin', 'melbourne', 'hobart', 'cairns'], NO: ['tromso'],
 };
 
 const bekle = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -161,10 +162,12 @@ export function yilMetni(yil, gunler) {
 }
 const sayi = (x) => (x === null || x === undefined || x === '' ? NaN : Number(String(x).replace(',', '.')));
 const yilVakti = (id, yil) => api('/api/PrayerTime/DateRange', { cityId: id, startDate: `${yil}-01-01T00:00:00`, endDate: `${yil}-12-31T00:00:00` });
-const ayrinti = async (id) => {
-  const d = await api(`/api/Place/CityDetail/${id}`);
-  return { ham: d, aci: sayi(d.geographicQiblaAngle), km: sayi(d.distanceToKaaba) };
-};
+async function yerHesapla(id, kod, yil, gunler, metin) {
+  const dilimler = ULKELER.find((u) => u[0] === kod)[3];
+  const gmt = (ay) => sayi((gunler.find((g) => String(g.gregorianDateShort).startsWith(`01.${ay}.`)) || {}).greenwichMeanTimeZone);
+  const km = dilimler.length > 1 ? sayi((await api(`/api/Place/CityDetail/${id}`)).distanceToKaaba) : undefined;
+  return { ...yeriBul({ yil, metin, dilimler, gmtOcak: gmt('01'), gmtTemmuz: gmt('07'), km }), gmt: [gmt('01'), gmt('07')], km };
+}
 
 async function sehirleriListele() {
   const hepsi = await api('/api/Place/Countries');
@@ -188,16 +191,12 @@ async function dene() {
   const liste = await sehirleriListele();
   const yil = new Date().getUTCFullYear();
   s.push(`Listelenen şehir: ${liste.length}`, '');
-  let ornek = false;
   for (const [kod, adlar] of Object.entries(DENEME_SEHIRLERI)) {
     for (const c of liste.filter((x) => x[1] === kod && adlar.includes(sade(x[2])))) {
       try {
-        const a = await ayrinti(c[0]);
         const gunler = await yilVakti(c[0], yil);
-        if (!ornek) s.push('```', JSON.stringify(a.ham), JSON.stringify(gunler[0]), '```', '');
-        ornek = true;
         const metin = yilMetni(yil, gunler);
-        const r = yeriBul({ yil, metin, aci: a.aci, km: a.km, dilimler: ULKELER.find((u) => u[0] === kod)[3] });
+        const r = await yerHesapla(c[0], kod, yil, gunler, metin);
         s.push(`- **${c[2]}** (${kod}${c[3] ? `, ${c[3]}` : ''}, ${c[0]}): ${JSON.stringify(r)}`);
         const gunYaz = (i) => metin.slice(i * 24, i * 24 + 24).match(/.{4}/g).join(' ');
         if (['SE', 'NO', 'GB'].includes(kod)) for (const i of [0, 79, 140, 171, 200]) s.push(`  - ${i + 1}. gün: ${gunYaz(i)}`);
@@ -254,10 +253,10 @@ async function uret() {
         if (alinan[id] && (yil !== buYil || alinan[id] >= `${yil}-01`)) continue;
         if (d.hata[id] && d.hata[id][0] === buAy && d.hata[id][1] === yil) continue; // bu ay denendi
         try {
-          const metin = yilMetni(yil, await yilVakti(id, yil));
+          const gunler = await yilVakti(id, yil);
+          const metin = yilMetni(yil, gunler);
           if (!d.yer[id]) {
-            const a = await ayrinti(id);
-            const r = yeriBul({ yil, metin, aci: a.aci, km: a.km, dilimler: ULKELER.find((u) => u[0] === kod)[3] });
+            const r = await yerHesapla(id, kod, yil, gunler, metin);
             if (r.hata) throw new Error(r.hata);
             d.yer[id] = [r.enlem, r.boylam, r.saatDilimi];
           }

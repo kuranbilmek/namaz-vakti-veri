@@ -86,6 +86,21 @@ export function vakittenBoylam(olcum, dilim) {
   return { boylam: sar(m), dagilim: sapma.length ? sapma[Math.floor(sapma.length * 0.9)] : Infinity };
 }
 
+/** Yıllık metnin saatlerini `kaynak` diliminden `hedef` dilimine çevirir (anlar değişmez, yazılış değişir) */
+export function dilimeCevir(yil, metin, kaynak, hedef) {
+  let sonuc = '';
+  for (let i = 0; i * 24 < metin.length; i++) {
+    const oglen = Date.UTC(yil, 0, 1 + i, 12);
+    const an = oglen - utcFarki(oglen, kaynak) * 60000;
+    const kayma = utcFarki(an, hedef) - utcFarki(an, kaynak);
+    for (let k = 0; k < 24; k += 4) {
+      const t = (dk(metin.slice(i * 24 + k, i * 24 + k + 4)) + kayma + 1440) % 1440;
+      sonuc += String(Math.floor(t / 60)).padStart(2, '0') + String(t % 60).padStart(2, '0');
+    }
+  }
+  return sonuc;
+}
+
 /** Yaz ve kış gündüzlerinin farkından enlem (temkin payı sadeleşir) */
 export function vakittenEnlem(olcum) {
   const g = olcum.filter((o) => o.guvenilir);
@@ -125,7 +140,9 @@ export function yeriBul({ yil, metin, dilimler, gmtOcak, gmtTemmuz, km }) {
   let en = null;
   for (const dilim of dilimler) {
     const { boylam, dagilim } = vakittenBoylam(olcum, dilim);
-    const kmFark = Number.isFinite(km) ? Math.abs(kabeyeUzaklik(enlem, boylam) - km) : 0;
+    // Diyanet güney yarımkürede uzaklığı enlemi kuzeydeymiş gibi hesaplıyor (Perth 7.499 km): ikisi de kabul
+    const kmFark = Number.isFinite(km)
+      ? Math.min(Math.abs(kabeyeUzaklik(enlem, boylam) - km), Math.abs(kabeyeUzaklik(Math.abs(enlem), boylam) - km)) : 0;
     const puan = dagilim * 10 + (uyar(gmtOcak, 0, dilim) ? 0 : 1) + (uyar(gmtTemmuz, 6, dilim) ? 0 : 1) + kmFark / 300;
     if (!en || puan < en.puan - 1e-9) en = { boylam, saatDilimi: dilim, dagilim, kmFark, puan };
   }

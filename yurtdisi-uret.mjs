@@ -3,14 +3,14 @@
 // Çıktı (docs/yd/v1/):
 //   surum.json        { surum, yillar, ulkeler: [[kod, {tr,en,de}, şehirSayısı]] }
 //   yerler.json       { surum, dilimler: [IANA], yerler: [[id, ülkeKodu, ad, bölge, enlem, boylam, dilimSırası]] }
-//   {yil}/{id}.json   { yil, id, bas, vakitler: 'HHMM×6 her gün art arda' }   (~9 KB, kullanıcı yalnız kendi şehrini indirir)
+//   {yil}/{id}.json   { yil, id, bas, dilim, vakitler: 'HHMM×6 her gün art arda' }   (~9 KB, kullanıcı yalnız kendi şehrini indirir)
 // yurtdisi-durum.json: kalınan yer. Süre biterse ya da kota dolarsa görev durur, sonraki çalışmada devam eder.
 //
 // Yeni ülke eklemek için ULKELER'e satır eklemek yeter; uygulama güncellemesi gerekmez.
 // Her şehir için yılda 1–2 vakit isteği yapılır (çok saat dilimli ülkelerde bir kez de şehir ayrıntısı).
 // Deneme: DENEME=1 → birkaç şehir okunur, hiçbir dosya yazılmaz, sonuç iş özetine basılır.
 import { readFile, writeFile, mkdir, appendFile } from 'node:fs/promises';
-import { yeriBul } from './yer-hesabi.mjs';
+import { yeriBul, dilimeCevir } from './yer-hesabi.mjs';
 
 const API = 'https://awqatsalah.diyanet.gov.tr';
 const CIKTI = new URL('./docs/yd/v1/', import.meta.url);
@@ -34,7 +34,9 @@ export const ULKELER = [
   ['US', ['abd', 'amerika', 'amerikabirlesikdevletleri', 'usa', 'unitedstates', 'unitedstatesofamerica'], { tr: 'ABD', en: 'United States', de: 'USA' },
     ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix', 'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu']],
   ['CA', ['kanada', 'canada'], { tr: 'Kanada', en: 'Canada', de: 'Kanada' },
-    ['America/Toronto', 'America/Winnipeg', 'America/Regina', 'America/Edmonton', 'America/Vancouver', 'America/Whitehorse', 'America/Halifax', 'America/St_Johns']],
+    // Sabit farklı dilimler önce: 2026'da yaz saatini kalıcı yapan eyaletler (Alberta → Regina −6, British Columbia →
+    // Whitehorse −7) eski telefonlarda da doğru görünsün; oralarda Edmonton/Vancouver'ın yeni kuralı bilinmez.
+    ['America/Toronto', 'America/Regina', 'America/Whitehorse', 'America/Panama', 'America/Winnipeg', 'America/Edmonton', 'America/Vancouver', 'America/Halifax', 'America/St_Johns']],
   ['AU', ['avustralya', 'australia'], { tr: 'Avustralya', en: 'Australia', de: 'Australien' },
     ['Australia/Sydney', 'Australia/Brisbane', 'Australia/Adelaide', 'Australia/Darwin', 'Australia/Perth']],
   ['SE', ['isvec', 'sweden'], { tr: 'İsveç', en: 'Sweden', de: 'Schweden' }, ['Europe/Stockholm']],
@@ -45,9 +47,11 @@ export const ULKELER = [
   ['GR', ['yunanistan', 'greece'], { tr: 'Yunanistan', en: 'Greece', de: 'Griechenland' }, ['Europe/Athens']],
   ['AZ', ['azerbaycan', 'azerbaijan'], { tr: 'Azerbaycan', en: 'Azerbaijan', de: 'Aserbaidschan' }, ['Asia/Baku']],
 ];
+// Diyanet'in saat dilimi kuralı güncel olmayan bölgeler: anlar doğru, yazılan saat yanlış → gerçek dilime çevrilir.
+// Manitoba 1 Kasım 2026'dan beri yıl boyu UTC−5 (tzdata 2026e); Diyanet yazın −4 uyguluyor.
+const GERCEK_DILIM = { 'CA|manitoba': 'America/Panama' };
 const DENEME_SEHIRLERI = {
-  DE: ['berlin'], US: ['newyork', 'phoenix', 'losangeles', 'honolulu', 'chicago', 'denver', 'anchorage', 'indianapolis'],
-  CA: ['toronto', 'vancouver', 'calgary', 'edmonton', 'winnipeg', 'regina', 'halifax', 'stjohns', 'banff'],
+  DE: ['berlin'], CA: ['toronto', 'vancouver', 'winnipeg', 'brandon'],
   AU: ['sydney', 'brisbane', 'perth', 'adelaide', 'darwin', 'melbourne', 'hobart', 'cairns'], NO: ['tromso'],
 };
 
@@ -162,11 +166,14 @@ export function yilMetni(yil, gunler) {
 }
 const sayi = (x) => (x === null || x === undefined || x === '' ? NaN : Number(String(x).replace(',', '.')));
 const yilVakti = (id, yil) => api('/api/PrayerTime/DateRange', { cityId: id, startDate: `${yil}-01-01T00:00:00`, endDate: `${yil}-12-31T00:00:00` });
-async function yerHesapla(id, kod, yil, gunler, metin) {
+async function yerHesapla([id, kod, , bolge], yil, gunler, metin, bilinenKm) {
   const dilimler = ULKELER.find((u) => u[0] === kod)[3];
   const gmt = (ay) => sayi((gunler.find((g) => String(g.gregorianDateShort).startsWith(`01.${ay}.`)) || {}).greenwichMeanTimeZone);
-  const km = dilimler.length > 1 ? sayi((await api(`/api/Place/CityDetail/${id}`)).distanceToKaaba) : undefined;
-  return { ...yeriBul({ yil, metin, dilimler, gmtOcak: gmt('01'), gmtTemmuz: gmt('07'), km }), gmt: [gmt('01'), gmt('07')], km };
+  const km = dilimler.length < 2 ? undefined : Number.isFinite(bilinenKm) ? bilinenKm : sayi((await api(`/api/Place/CityDetail/${id}`)).distanceToKaaba);
+  const r = { ...yeriBul({ yil, metin, dilimler, gmtOcak: gmt('01'), gmtTemmuz: gmt('07'), km }), gmt: [gmt('01'), gmt('07')], km };
+  const gercek = GERCEK_DILIM[`${kod}|${sade(bolge)}`];
+  if (r.hata || !gercek) return { ...r, metin };
+  return { ...r, saatDilimi: gercek, diyanetDilimi: r.saatDilimi, metin: dilimeCevir(yil, metin, r.saatDilimi, gercek) };
 }
 
 async function sehirleriListele() {
@@ -196,9 +203,10 @@ async function dene() {
       try {
         const gunler = await yilVakti(c[0], yil);
         const metin = yilMetni(yil, gunler);
-        const r = await yerHesapla(c[0], kod, yil, gunler, metin);
+        const { metin: cevrilen, ...r } = await yerHesapla(c, yil, gunler, metin);
         s.push(`- **${c[2]}** (${kod}${c[3] ? `, ${c[3]}` : ''}, ${c[0]}): ${JSON.stringify(r)}`);
         const gunYaz = (i) => metin.slice(i * 24, i * 24 + 24).match(/.{4}/g).join(' ');
+        if (r.diyanetDilimi) s.push(`  - 1 Temmuz Diyanet: ${gunYaz(181)} → yayın: ${cevrilen.slice(181 * 24, 182 * 24).match(/.{4}/g).join(' ')}`);
         if (['SE', 'NO', 'GB'].includes(kod)) for (const i of [0, 79, 140, 171, 200]) s.push(`  - ${i + 1}. gün: ${gunYaz(i)}`);
       } catch (e) {
         if (e instanceof DurHatasi) throw e;
@@ -216,7 +224,7 @@ async function dene() {
 async function uret() {
   const d = await oku(DURUM, {});
   d.sehirler ||= [];
-  d.yer ||= {}; // id → [enlem, boylam, dilim]
+  d.yer ||= {}; // id → [enlem, boylam, dilim, Kâbe uzaklığı]
   d.vakit ||= {}; // yil → { id: 'YYYY-MM' (alındığı ay) }
   d.hata ||= {}; // id → son sorun
   const simdi = new Date();
@@ -249,18 +257,17 @@ async function uret() {
     for (const yil of yillar) {
       const alinan = (d.vakit[yil] ||= {});
       let artArda = 0;
-      for (const [id, kod, ad] of d.sehirler) {
+      for (const sehir of d.sehirler) {
+        const [id, kod, ad] = sehir;
         if (alinan[id] && (yil !== buYil || alinan[id] >= `${yil}-01`)) continue;
         if (d.hata[id] && d.hata[id][0] === buAy && d.hata[id][1] === yil) continue; // bu ay denendi
         try {
           const gunler = await yilVakti(id, yil);
-          const metin = yilMetni(yil, gunler);
-          if (!d.yer[id]) {
-            const r = await yerHesapla(id, kod, yil, gunler, metin);
-            if (r.hata) throw new Error(r.hata);
-            d.yer[id] = [r.enlem, r.boylam, r.saatDilimi];
-          }
-          await yaz(new URL(`${yil}/${id}.json`, CIKTI), { yil, id, bas: `${yil}-01-01`, vakitler: metin });
+          // Saat dilimi her yıl yeniden bulunur: ülkeler yaz saati kuralını değiştirebiliyor
+          const r = await yerHesapla(sehir, yil, gunler, yilMetni(yil, gunler), d.yer[id] && d.yer[id][3]);
+          if (r.hata) throw new Error(r.hata);
+          if (!d.yer[id] || yil === buYil) d.yer[id] = [r.enlem, r.boylam, r.saatDilimi, ...(Number.isFinite(r.km) ? [r.km] : [])];
+          await yaz(new URL(`${yil}/${id}.json`, CIKTI), { yil, id, bas: `${yil}-01-01`, dilim: r.saatDilimi, vakitler: r.metin });
           alinan[id] = buAy;
           delete d.hata[id];
           artArda = 0;
@@ -286,6 +293,12 @@ async function uret() {
     const ozet = [
       '# Yurt dışı vakit paketi', '', `Durum: ${durma ? `yarıda kaldı (${durma}); sonraki çalışmada devam eder` : 'tamamlandı'}`,
       `- Yayındaki şehir: ${yayinda} / ${d.sehirler.length}`, `- Bu çalışmada alınan: ${yeni}, istek: ${istek}`,
+      // Denetim için: hangi eyalette kaç şehir hangi dilimde
+      ...Object.entries(d.sehirler.reduce((t, [id, kod, , bolge]) => {
+        if (!['US', 'CA', 'AU', 'CY'].includes(kod) || !d.yer[id]) return t;
+        const k = `${kod} ${bolge}: ${d.yer[id][2]}`;
+        return { ...t, [k]: (t[k] || 0) + 1 };
+      }, {})).map(([k, n]) => `- ${k} × ${n}`),
       ...Object.entries(d.hata).slice(0, 60).map(([id, h]) => `- ${id}: ${h[2]}`), '',
     ].join('\n');
     console.log(ozet);

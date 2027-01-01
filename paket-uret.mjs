@@ -22,7 +22,7 @@ const sade = (s) =>
     .toLocaleLowerCase('tr')
     .replace(/[çğıöşüâîû]/g, (h) => ({ ç: 'c', ğ: 'g', ı: 'i', ö: 'o', ş: 's', ü: 'u', â: 'a', î: 'i', û: 'u' })[h])
     .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[̀-ͯ]/g, '')
     .replace(/[^a-z0-9]/g, '');
 
 // ───────────── oturum (45 dk'lık token; süresi dolunca yenilenir) ─────────────
@@ -57,29 +57,55 @@ async function tokenTazele() {
   }
 }
 
+// Diyanet sunucusu ara sıra birkaç dakikalığına 502 veriyor ya da yanıt vermiyor (1 Ocak 2027 görevi böyle durdu).
+// Geçici hatada artan aralıklarla yeniden denenir; toplam bekleme sınırlıdır ki görev süresi aşılmasın.
+const GECICI_BEKLEME_MS = (process.env.GECICI_BEKLEME_MS || '5000,20000,60000,180000,300000').split(',').map(Number);
+let kalanGeciciBekleme = Number(process.env.TOPLAM_GECICI_BEKLEME_MS || 30 * 60 * 1000);
+
+async function geciciBekle(sira, neden) {
+  const ms = GECICI_BEKLEME_MS[sira];
+  if (ms === undefined || ms > kalanGeciciBekleme) return false;
+  kalanGeciciBekleme -= ms;
+  console.warn(`Geçici hata (${neden}), ${ms / 1000} sn sonra yeniden denenecek`);
+  await bekle(ms);
+  return true;
+}
+
 async function api(yol, govde) {
-  await tokenTazele();
-  for (let deneme = 1; deneme <= 3; deneme++) {
-    const y = await fetch(`${API}${yol}`, {
-      method: govde ? 'POST' : 'GET',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: govde ? JSON.stringify(govde) : undefined,
-    });
+  let gecici = 0;
+  for (let deneme = 1; deneme <= 3; ) {
+    let y;
+    let metin;
+    try {
+      await tokenTazele();
+      y = await fetch(`${API}${yol}`, {
+        method: govde ? 'POST' : 'GET',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: govde ? JSON.stringify(govde) : undefined,
+        signal: AbortSignal.timeout(60000),
+      });
+      metin = await y.text();
+    } catch (e) {
+      if (await geciciBekle(gecici++, `${yol}: ${e.message}`)) continue;
+      throw e;
+    }
     await bekle(BEKLEME_MS);
     if (y.status === 401) {
       await girisYap();
+      deneme++;
       continue;
     }
-    const metin = await y.text();
     let j;
     try {
       j = JSON.parse(metin);
     } catch {
+      if (y.status >= 500 && (await geciciBekle(gecici++, `${yol}: HTTP ${y.status}`))) continue;
       throw new Error(`${yol}: JSON değil (${y.status}) ${metin.slice(0, 120)}`);
     }
     if (j.success) return j.data;
     if (deneme === 3) throw new Error(`${yol}: ${j.message}`);
     await bekle(3000 * deneme);
+    deneme++;
   }
   return null;
 }
@@ -107,7 +133,15 @@ const ozet = (v) => createHash('sha1').update(JSON.stringify(v)).digest('hex');
 // ───────────── ana akış ─────────────
 async function main() {
   if (!process.env.AWQAT_EMAIL || !process.env.AWQAT_SIFRE) throw new Error('AWQAT_EMAIL / AWQAT_SIFRE tanımlı değil');
-  await girisYap();
+  for (let sira = 0; ; sira++) {
+    try {
+      await girisYap();
+      break;
+    } catch (e) {
+      // Şifre yanlışsa (Diyanet'in kendi yanıtı) yineleme yok; yalnızca sunucuya ulaşılamadığında denenir
+      if (/^Giriş başarısız/.test(e.message) || !(await geciciBekle(sira, `giriş: ${e.message}`))) throw e;
+    }
+  }
   const iller = JSON.parse(await readFile(new URL('./iller.json', import.meta.url), 'utf8')); // [[kod, ad]]
   const ilKodu = new Map(iller.map(([kod, ad]) => [sade(ad), kod]));
 

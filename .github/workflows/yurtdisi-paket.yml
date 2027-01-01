@@ -1,0 +1,52 @@
+# Yurt dışı şehirlerin Diyanet vakitleri → docs/yd/ (Türkiye paketi docs/v1/ bundan etkilenmez)
+# Her ayın 5–8'inde çalışır: biri yarıda kalırsa ertesi gün kaldığı yerden devam eder, iş bittiyse hemen biter.
+# Elle: GitHub → Actions → "Yurt dışı vakit paketi" → Run workflow ("deneme" işaretliyse hiçbir şey kaydedilmez)
+name: Yurt dışı vakit paketi
+
+on:
+  schedule:
+    - cron: '41 1 5-8 * *'
+  workflow_dispatch:
+    inputs:
+      deneme:
+        description: 'Deneme: birkaç şehri oku, hiçbir şey kaydetme'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+# Türkiye göreviyle aynı grup: ikisi aynı anda Diyanet'e bağlanmaz
+concurrency:
+  group: vakit-paketi
+  cancel-in-progress: false
+
+jobs:
+  uret:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Paketleri üret
+        env:
+          AWQAT_EMAIL: ${{ secrets.AWQAT_EMAIL }}
+          AWQAT_SIFRE: ${{ secrets.AWQAT_SIFRE }}
+          DENEME: ${{ inputs.deneme && '1' || '' }}
+        run: node yurtdisi-uret.mjs
+      - name: Kaydet (yalnızca yurt dışı dosyaları)
+        if: always() && !inputs.deneme
+        run: |
+          git config user.name "vakit-paketi"
+          git config user.email "vakit-paketi@users.noreply.github.com"
+          [ -d docs/yd ] && git add docs/yd
+          [ -f yurtdisi-durum.json ] && git add yurtdisi-durum.json
+          if git diff --cached --quiet; then
+            echo "Değişiklik yok"
+          else
+            git commit -q -m "Yurt dışı vakitleri güncellendi ($(date -u +%Y-%m-%d))"
+            git pull --rebase -q
+            git push
+          fi

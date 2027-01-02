@@ -49,7 +49,15 @@ export const ULKELER = [
 ];
 // Diyanet'in saat dilimi kuralı güncel olmayan bölgeler: anlar doğru, yazılan saat yanlış → gerçek dilime çevrilir.
 // Manitoba 1 Kasım 2026'dan beri yıl boyu UTC−5 (tzdata 2026e); Diyanet yazın −4 uyguluyor.
-const GERCEK_DILIM = { 'CA|manitoba': 'America/Panama' };
+// Kimlikle yazılanlar: Diyanet'in yanlış dilime koyduğu tek tek şehirler (komşularıyla karşılaştırılarak bulundu).
+const GERCEK_DILIM = {
+  'CA|manitoba': 'America/Panama',
+  8994: 'America/Denver', // Ogden, Utah
+  8729: 'America/New_York', // Ocala, Florida
+  11324: 'Australia/Darwin', // Mondorah
+  11371: 'Australia/Sydney', // Moorabbin (Melbourne)
+};
+const gercekDilim = ([id, kod, , bolge]) => GERCEK_DILIM[id] || GERCEK_DILIM[`${kod}|${sade(bolge)}`];
 const DENEME_SEHIRLERI = {
   DE: ['berlin'], CA: ['toronto', 'vancouver', 'winnipeg', 'brandon'],
   AU: ['sydney', 'brisbane', 'perth', 'adelaide', 'darwin', 'melbourne', 'hobart', 'cairns'], NO: ['tromso'],
@@ -166,12 +174,13 @@ export function yilMetni(yil, gunler) {
 }
 const sayi = (x) => (x === null || x === undefined || x === '' ? NaN : Number(String(x).replace(',', '.')));
 const yilVakti = (id, yil) => api('/api/PrayerTime/DateRange', { cityId: id, startDate: `${yil}-01-01T00:00:00`, endDate: `${yil}-12-31T00:00:00` });
-async function yerHesapla([id, kod, , bolge], yil, gunler, metin, bilinenKm) {
+async function yerHesapla(sehir, yil, gunler, metin, bilinenKm) {
+  const [id, kod] = sehir;
   const dilimler = ULKELER.find((u) => u[0] === kod)[3];
   const gmt = (ay) => sayi((gunler.find((g) => String(g.gregorianDateShort).startsWith(`01.${ay}.`)) || {}).greenwichMeanTimeZone);
   const km = dilimler.length < 2 ? undefined : Number.isFinite(bilinenKm) ? bilinenKm : sayi((await api(`/api/Place/CityDetail/${id}`)).distanceToKaaba);
   const r = { ...yeriBul({ yil, metin, dilimler, gmtOcak: gmt('01'), gmtTemmuz: gmt('07'), km }), gmt: [gmt('01'), gmt('07')], km };
-  const gercek = GERCEK_DILIM[`${kod}|${sade(bolge)}`];
+  const gercek = gercekDilim(sehir);
   if (r.hata || !gercek) return { ...r, metin };
   return { ...r, saatDilimi: gercek, diyanetDilimi: r.saatDilimi, metin: dilimeCevir(yil, metin, r.saatDilimi, gercek) };
 }
@@ -259,7 +268,9 @@ async function uret() {
       let artArda = 0;
       for (const sehir of d.sehirler) {
         const [id, kod, ad] = sehir;
-        if (alinan[id] && (yil !== buYil || alinan[id] >= `${yil}-01`)) continue;
+        // Düzeltme listesine yeni eklenen şehir hemen yeniden alınır
+        const duzeltilecek = d.yer[id] && gercekDilim(sehir) && d.yer[id][2] !== gercekDilim(sehir);
+        if (!duzeltilecek && alinan[id] && (yil !== buYil || alinan[id] >= `${yil}-01`)) continue;
         if (d.hata[id] && d.hata[id][0] === buAy && d.hata[id][1] === yil) continue; // bu ay denendi
         try {
           const gunler = await yilVakti(id, yil);
